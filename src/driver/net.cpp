@@ -380,6 +380,7 @@ bool HeadsetLink::Session(const Found &f) {
   bool have_calib = false;
   uint32_t seq = 0;
   double next_ping = 0, last_rx = QpcNow(), start = QpcNow();
+  reset_reader_ = false;  // asked of the last connection's
   connected_at_ = start;
   state_ = kConnected;
   log_((f.model.empty() ? std::string("headset") : f.model) + " at " + f.ip + ": connected");
@@ -414,6 +415,7 @@ bool HeadsetLink::Session(const Found &f) {
       snprintf(p, sizeof p, "P %u %lld\n", ++seq, (long long)(QpcNow() * 1e9));
       if (!SendAll(s, p)) break;
     }
+    if (reset_reader_.exchange(false) && !SendAll(s, "R\n")) break;
     if (now - last_rx > 10) { log_("headset: nothing received for 10 s, reconnecting"); break; }
     fd_set rf;
     FD_ZERO(&rf);

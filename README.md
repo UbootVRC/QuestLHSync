@@ -17,13 +17,28 @@ a Pico 4 Pro and one as a Pico 4 Enterprise, streamed with Pico Connect (and one
 with Virtual Desktop) and four 2.0 base stations. On one it locked within about a
 minute and levelled with the base stations within 0.3°; the other took longer to
 line up all four. Sleep and wake with the module installed recovers by itself
-(test build 2). **Not tested yet:** the Pico 4 Ultra / Neo 3, ALVR, and long
-sessions. Please report how it goes.
+(test build 2). Others report it working with Steam Link. Test build 4 has only
+run for a few minutes, on one headset. **Not tested yet:** the Pico 4 Ultra / Neo
+3, and test build 4 in long sessions, after a sleep, or under strong ceiling
+lights. Please report how it goes.
 
 The first time, give it a few minutes and look around at each base station,
 turning your head side to side: it's still learning how your streamer times the
 headset's poses, and where the base stations are. It saves both, so the next
 session starts from them.
+
+**Test build 4:** update both the headset module and the SteamVR driver.
+
+- Fixes base stations not being found while the Pico's controllers are awake. The
+  cameras then alternate a bright frame with a very dark one, and builds 1 to 3
+  looked at the dark one, too short to catch most laser sweeps: in one recording
+  it saw the stations in 0-2% of those frames and in 53-83% of the bright ones.
+- The camera reader counts each frame once (it could take half-written or repeated
+  ones), takes about 1-1.5 ms per frame instead of 6-8, and keeps a steady rhythm,
+  which the timing and the base station identity check rely on.
+- If a camera stops sending or loses its rhythm, the driver has the headset start
+  its camera reader afresh (at most 3 times in half an hour; `"autoReset": false`
+  turns it off). It doesn't do that for a missing base station.
 
 **Test build 3:** fixes controller button clicks (such as the Pico controller's
 menu button) not reaching SteamVR while QuestLHSync is loaded. The fix is
@@ -87,11 +102,16 @@ consistently a little off, these keys in `steamvr.vrsettings` under
 | `picoPitch` | `0` | Degrees: tilts the assumed head frame up (+) or down (-) |
 | `picoEyeDepth` | `0.06` | Metres from the cameras back to between your eyes |
 | `picoFlip` | `false` | `true` turns the assumed up direction upside down (only if nothing ever locks) |
+| `autoReset` | `true` | `false` keeps the driver from restarting the headset's camera reader |
 
 ### Known issues
 
-- Reading the cameras costs about half of one CPU core on the headset. Report
+- Reading the cameras costs about a third of one CPU core on the headset. Report
   heat, battery drain or stutter.
+- Strong lamps, such as bright ceiling lights, can be taken for base stations and
+  make it lock onto a wrong alignment.
+- Lighthouse devices may drift upward while you lie on your back. Not explained
+  yet; a recording (**Record session**) of it helps.
 - The headset part answers anyone on the local network, as on the Quest.
 
 ### Reporting

@@ -439,6 +439,12 @@ double FrameGrid::period(int cam) const {
   return it == c_.end() ? 0 : it->second.p;
 }
 
+bool FrameGrid::Steady(int cam) const {
+  auto it = c_.find(cam);
+  return it != c_.end() && it->second.p > 0 && it->second.h.size() >= 40 &&
+         FoldSpread(it->second.h, it->second.p) <= 0.5 * it->second.p;
+}
+
 bool FrameGrid::Lag(int cam, double t, double &lag) {
   auto &c = c_[cam];
   auto &h = c.h;
@@ -2951,8 +2957,116 @@ bool Sync::SetCalibration(const std::string &json, std::string *err) {
   return true;
 }
 
+// ---------------------------------------------------------------- the headset's camera reader
+void ReaderWatch::Frame(int cam, double now, bool is_short) {
+  if (start_ < 0) start_ = now;
+  Cam &c = c_[cam];
+  if (now - c.last > 2) { c.first = now; c.shorts.clear(); }  // off or asleep until now: judged from here on
+  c.last = now;
+  if (is_short) c.shorts.push_back(now);
+  while (!c.shorts.empty() && c.shorts.front() < now - WIN) c.shorts.pop_front();
+}
+
+std::string ReaderWatch::Fault(double now, const std::function<bool(int)> &rhythm) const {
+  if (start_ < 0 || now - start_ < SETTLE) return "";
+  int live = 0;
+  for (auto &kv : c_) live += now - kv.second.last < 2 && now - kv.second.first > SETTLE;
+  if (!live) return "";  // the headset is off, asleep or just back
+  for (auto &kv : c_)
+    if (now - kv.second.last > 10) return Fmt("camera %d stopped sending", kv.first);
+  for (auto &kv : c_)
+    if (now - kv.second.first > SETTLE && kv.second.shorts.size() >= 100 && !rhythm(kv.first))
+      return Fmt("camera %d's short frames keep no rhythm", kv.first);
+  return "";
+}
+
+std::map<std::string, double> Solver::SeenShares(double t0) {
+  constexpr int kView = 300;        // short frames in view
+  constexpr double kNearDeg1 = 1.0;  // deg
+  std::map<std::string, double> out;
+  if (!has_x_ || !in_image_) return out;
+  std::vector<std::string> keys;
+  std::vector<V3> S, Z, Pq, Zq;
+  Stations(keys, S, Z);
+  if (keys.empty()) return out;
+  t0 = std::max(t0, since_);
+  Rays r = Bright(GetRays(t0));
+  std::vector<CamFrame> fr;
+  {
+    std::lock_guard<std::mutex> g(m_);
+    for (auto &f : frames_)
+      if (f.t >= t0) fr.push_back(f);
+  }
+  Predict(x_, S, Z, Pq, Zq);
+  std::vector<std::set<std::pair<int, double>>> saw(keys.size());
+  for (size_t n = 0; n < r.size(); n++) {
+    if (!std::isfinite(r.G[n])) continue;
+    int k;
+    double a;
+    Nearest(Pq, Zq, r.O[n], r.D[n], k, a);
+    if (a < kNearDeg1) saw[k].insert({r.C[n], r.G[n]});
+  }
+  for (size_t k = 0; k < keys.size(); k++) {
+    int view = 0, seen = 0;
+    for (auto &f : fr) {
+      V3 U = Pq[k] - f.o;
+      double d = norm(U);
+      if (!(dot(U, Zq[k]) >= 0.2 * d) || !in_image_(f.cam, T(f.R) * (U * (1 / d)))) continue;
+      view++;
+      seen += saw[k].count({f.cam, f.g}) > 0;
+    }
+    if (view >= kView) out[keys[k]] = seen / (double)view;
+  }
+  return out;
+}
+
+// Every kWatchEvery s: a fault of the camera reader that held kFaultHold s has the headset start it afresh. It may be
+// something else (a covered camera), so kResetGap s between two and kResetMax per kResetWin s. A station in view that
+// next to no frame sees while two others are seen is only logged: an alignment on lamps looks the same, and what share
+// of its frames sees a healthy station isn't known yet
+constexpr double kWatchEvery = 5.0, kFaultHold = 30.0, kResetGap = 120.0, kResetWin = 1800.0, kShareSay = 300.0;
+constexpr size_t kResetMax = 3;
+void Sync::WatchReader(double now) {
+  if (now - last_watch_ < kWatchEvery) return;
+  last_watch_ = now;
+  std::string fault;
+  {
+    std::lock_guard<std::mutex> g(net_);
+    if (!have_optics_ || optics_.headset() != Optics::kPico) return;
+    fault = watch_.Fault(now, [&](int cam) { return grid_.Steady(cam); });
+  }
+  if (locked_ && now - share_said_ >= kShareSay) {
+    auto shares = solver_.SeenShares(now - 120);
+    std::string s;
+    for (auto &kv : shares) s += Fmt("%s %s %.1f%%", s.empty() ? "" : ",", kv.first.c_str(), kv.second * 100);
+    if (shares.size() >= 2) {
+      share_said_ = now;
+      log_("base stations seen, of the frames they were in view of:" + s);
+    }
+  }
+  if (fault != fault_) { fault_ = fault; fault_since_ = now; }
+  if (fault.empty() || now - fault_since_ < kFaultHold || now - reset_t_ < kResetGap) return;
+  while (!resets_t_.empty() && resets_t_.front() < now - kResetWin) resets_t_.pop_front();
+  if (resets_t_.size() >= kResetMax) return;
+  reset_t_ = now;
+  resets_t_.push_back(now);
+  fault_.clear();
+  const bool on = auto_reset_;
+  log_(Fmt("camera reader: %s: %s", fault.c_str(), on ? "starting it afresh" : "autoReset is off"));
+  Rec(now, "I reader reset %s: %s", on ? "asked" : "off", fault.c_str());
+  if (!on) return;
+  {
+    std::lock_guard<std::mutex> g(net_);
+    watch_.Start();
+    grid_ = FrameGrid(grid_quest_);
+    grid_logged_.clear();
+  }
+  if (reader_reset_) reader_reset_();
+}
+
 void Sync::HeadsetReset() {
   std::lock_guard<std::mutex> g(net_);
+  watch_.Start();
   clock_.Clear();
   grid_ = FrameGrid(grid_quest_);
   grid_logged_.clear();
@@ -3212,6 +3326,7 @@ void Sync::OnLine(double pc, const char *line) {
   // the Frame stamps its frames itself, and so does a Galaxy XR with sensor stamps; the Quest's are when lhsight found
   // them, the grid takes the poll lag off. With exact times the grid still learns the frame period, for the channel check
   bool grid_lag = nb >= 0 && grid_.Lag(cam, hs, lag);
+  watch_.Frame(cam, pc, nb >= 0);
   if (optics_.exact_time()) lag = 0;
   bool have_lag = nb >= 0 && (optics_.exact_time() || grid_lag);
   if (nb >= 0) {  // the frame period: log it when it's found or moves
@@ -3783,6 +3898,7 @@ Transform Sync::Tick(double now) {
             sp.right, sp.nr);
       }
     }
+    WatchReader(now);
     if (now - last_level_ >= 10) {
       last_level_ = now;
       LevelStep(raw, now);

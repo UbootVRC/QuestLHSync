@@ -188,6 +188,7 @@ class FrameGrid {
   explicit FrameGrid(bool quest = true) : quest_(quest) {}
   bool Lag(int cam, double t, double &lag);  // t: a short frame's detection time (headset s), call for all
   double period(int cam) const;              // s, 0 while unknown
+  bool Steady(int cam) const;                // its frames of the last WIN fold cleanly at the period
 
  private:
   struct Cam { std::deque<double> h, longer; double p = 0, next = 0; bool learn = false; };
@@ -350,6 +351,8 @@ class Solver {
   void SetInImage(std::function<bool(int cam, V3 d)> f) { in_image_ = std::move(f); }
   void PoseBreak(double t, double dy = 0);  // dy: how far up the headset space moved (m), NAN if unknown
   StepStat Step(double now);
+  // per station in view of enough short frames since t0: the share of them that saw it. Empty without an alignment
+  std::map<std::string, double> SeenShares(double t0);
   bool has_x() const { return has_x_; }
   void SetDimDots(bool on) { dim_dots_ = on; }  // see dim_dots_
   bool starved() const { return starved_; }
@@ -491,6 +494,22 @@ struct SyncConfig {
   bool learn_grid = false;     // tools: learn the frame period even on a Quest Pro
 };
 
+// Is the headset's camera reader (lhsight) well? Fed with every camera frame, it knows two faults without an alignment:
+// a camera gone silent while others go on, and one whose short frames keep no rhythm (its sightings then count for
+// neither the timing nor the channel check). What the stations do is Solver::SeenShares'
+class ReaderWatch {
+ public:
+  static constexpr double WIN = 15.0, SETTLE = 60.0;  // s: the frames looked at; after a start, before judging
+  void Start() { c_.clear(); start_ = -1; }           // a new connection, or a reader started afresh
+  void Frame(int cam, double now, bool is_short);
+  std::string Fault(double now, const std::function<bool(int)> &rhythm) const;  // "": none
+
+ private:
+  struct Cam { std::deque<double> shorts; double first = 0, last = 0; };
+  std::map<int, Cam> c_;
+  double start_ = -1;  // the first frame since
+};
+
 struct Transform { bool active = false; Quat q; V3 t; };  // raw lighthouse -> Quest
 
 class Sync {
@@ -548,6 +567,9 @@ class Sync {
   void SetRecord(FILE *f);
   void Rec(double t, const char *fmt, ...);
   bool recording() const { return recording_; }
+  // asks the headset to start its camera reader afresh (the link sends it); set before the link starts
+  void SetReaderReset(std::function<void()> f) { reader_reset_ = std::move(f); }
+  void SetAutoReset(bool on) { auto_reset_ = on; }
   const PoseHist &poses() const { return poses_; }
 
  private:
@@ -592,6 +614,14 @@ class Sync {
   struct Shot { double pc, t, hg, grid_pc; int cam; bool have_lag; std::vector<Spot> bl; };
   std::deque<Shot> waiting_;
   void Use(const Shot &f);  // under net_
+  ReaderWatch watch_;  // under net_
+  std::function<void()> reader_reset_;
+  std::atomic<bool> auto_reset_{true};
+  double last_watch_ = 0, reset_t_ = -1e18;   // the reader was last looked at, and asked to start afresh
+  std::deque<double> resets_t_;               // the last resets (kResetMax per kResetWin)
+  std::string fault_;                         // the reader's fault that holds, since when
+  double fault_since_ = 0, share_said_ = 0;   // ... and when the stations' seen shares were last logged
+  void WatchReader(double now);
   double still_since_ = -1;
   bool frozen_said_ = false;
   double rate_t_ = 0, cam_fps_ = 0, spot_rate_ = 0, sight_rate_ = 0;

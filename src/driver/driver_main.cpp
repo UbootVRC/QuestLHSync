@@ -355,6 +355,7 @@ class Provider : public vr::IServerTrackedDeviceProvider {
     link_ = std::make_unique<HeadsetLink>(
         g_sync.get(), [](const std::string &s) { Log(s); },
         [](double t, const std::string &s) { if (g_sync) g_sync->Rec(t, "%s", s.c_str()); });
+    g_sync->SetReaderReset([this] { if (link_) link_->ResetReader(); });
     link_->SetMemory(dir_ + "\\headset.txt");
     ReadSettings();
     if (MH_Initialize() != MH_OK) { Log("MH_Initialize failed"); return vr::VRInitError_None; }
@@ -538,6 +539,8 @@ class Provider : public vr::IServerTrackedDeviceProvider {
     g_rel->SetEnabled(steady_);
     bool rec = s->GetBool(kSection, "record", &e);
     SetRecording(e == vr::VRSettingsError_None && rec);
+    bool ar = s->GetBool(kSection, "autoReset", &e);  // a Pico 4's camera reader started afresh when it looks wrong
+    g_sync->SetAutoReset(e != vr::VRSettingsError_None || ar);
     // the Pico 4's head <- IMU transform (sync.h PicoHead): read when its calibration comes in
     float pitch = s->GetFloat(kSection, "picoPitch", &e);
     g_pico_head.pitch_deg = e == vr::VRSettingsError_None ? pitch : 0.0;

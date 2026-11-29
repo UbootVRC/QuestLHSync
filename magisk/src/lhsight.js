@@ -9,7 +9,7 @@ var MAX_MS = parseInt("@DUR@");
 // has the same four sensors. Left unfilled (a hand run): the Quest Pro's.
 // Optional fields after scan: bytes per pixel (2: 16-bit words, the Pico 4) and the buffer's size in bytes.
 var CAMS_SPEC = "@CAMS@";
-// 1: the darker frame of each pair is scanned (the Pico 4, whose cameras alternate two exposures)
+// 1: the Pico 4: its rings, and the brighter frame of each pair scanned
 var PAIRS = parseInt("@PAIRS@", 10) === 1 ? 1 : 0;
 var CAMS = (CAMS_SPEC.charAt(0) === "@" ? "0:1280:1024:0,1:1280:1024:0,2:640:480:1,3:640:480:1" : CAMS_SPEC)
   .split(",").filter(function (e) { return e.length; }).map(function (e) {
@@ -36,7 +36,7 @@ var prime = F("prime", "void", []), poll = F("poll", "int", []), reset_slots = F
 var drain = F("drain", "int", ["pointer", "int"]);
 var n_drop = F("n_drop", "uint", []), scan_ns = F("scan_ns", "uint64", []), n_scan = F("n_scan", "uint", []);
 var n_poll = F("n_poll", "uint", []), idle_us = F("idle_us", "int", []);
-var scratchBuf = Memory.alloc(MAXW * MAXH), cellBuf = Memory.alloc((MAXW >> 4) * (MAXH >> 4) * 2);
+var scratchBuf = Memory.alloc(MAXW * MAXH * 2), cellBuf = Memory.alloc((MAXW >> 4) * (MAXH >> 4) * 2);
 var labBuf = Memory.alloc((MAXW >> 4) * (MAXH >> 4) * 4);
 var outBuf = Memory.alloc(1 << 20), drainBuf = Memory.alloc(1 << 16), tsBuf = Memory.alloc(16);
 set_bufs(scratchBuf, cellBuf, labBuf, outBuf, 64);
